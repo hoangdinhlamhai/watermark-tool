@@ -4,14 +4,14 @@ Next.js app for watermarking batches of images in the browser. Image files remai
 
 ## Develop locally
 
-1. Copy `.env.example` to `.env`. Use the existing PostgreSQL connection and set a random `BETTER_AUTH_SECRET` (at least 32 characters), canonical `BETTER_AUTH_URL` and `NEXT_PUBLIC_APP_URL`, and verified Resend sender credentials.
+1. Copy `.env.example` to `.env`. Use the existing PostgreSQL connection and set a random `BETTER_AUTH_SECRET` (at least 32 characters), canonical `BETTER_AUTH_URL` and `NEXT_PUBLIC_APP_URL`, and Google OAuth client credentials.
 2. Generate the Prisma client with `npm run db:generate`.
 3. Reconcile `prisma/schema.prisma` with the deployed schema and Prisma version before creating a migration. On a preview/staging database, generate and review a migration for the auth, quota, payment-order, and webhook-event models, then deploy that reviewed migration. Do not run `prisma db push` against production.
 4. Start the app with `npm run dev`.
 
 ## Authentication and usage
 
-Email one-time codes expire after five minutes and permit five verification attempts. Better Auth rate limits OTP routes by source IP; the sender callback also enforces a 60-second cooldown and at most five sends per email per hour. The usage API has a database-backed per-account limit. Production requires `BETTER_AUTH_SECRET`, `DATABASE_URL`, `RESEND_API_KEY`, and `RESEND_FROM_EMAIL`. Keep these values server-only; do not add them to `NEXT_PUBLIC_*` variables.
+Sign in with Google; no email OTP or Resend setup is required. Production requires `BETTER_AUTH_SECRET`, `DATABASE_URL`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`. Create a Google OAuth Web application client and register `https://watermark-tool-ochre.vercel.app/api/auth/callback/google` as an authorized redirect URI (plus `http://localhost:3000/api/auth/callback/google` for local development). Keep credentials server-only. The usage API and sign-in endpoint have database-backed rate limits.
 
 Each verified account receives 10 initial exports. Basic adds 50 exports for 10,000₫; Pro grants unlimited exports for 20,000₫.
 
@@ -41,4 +41,4 @@ Supported formats are PNG, JPEG, and WebP, with a 20 MB per-file, 200 MB total, 
 
 ## Database deployment status
 
-The checked-out source originally had no Prisma schema, while the owner reports an existing Prisma/PostgreSQL deployment. The schema in `prisma/schema.prisma` is the proposed auth, usage, and SePay model, not a verified copy of the deployed schema. Before creating a migration, retrieve the current deployed schema and version, merge existing models and mappings, and review the SQL against staging. This repo intentionally contains no migration until reconciliation is complete; the webhook requires the payment and webhook-event tables in the deployed database.
+The Vercel resource `prisma-postgres-watermark` is connected to Production. Its empty public schema was initialized with `20261221143000_initial` on 2026-12-21. Apply checked-in migrations with `npm run db:migrate:deploy`; do not use `prisma db push` against production.

@@ -47,9 +47,6 @@ function downloadBlob(blob: Blob, fileName: string) {
 
 export default function WatermarkPage() {
   const { data: session, isPending: sessionPending } = authClient.useSession();
-  const [email, setEmail] = useState("");
-  const [otp, setOtp] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
@@ -195,26 +192,17 @@ export default function WatermarkPage() {
     setEntries(entriesRef.current);
   };
 
-  const sendCode = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setAuthBusy(true); setAuthMessage("");
+  const signInWithGoogle = async () => {
+    setAuthBusy(true);
+    setAuthMessage("");
     try {
-      const result = await authClient.emailOtp.sendVerificationOtp({ email: email.trim(), type: "sign-in" });
-      if (result.error) setAuthMessage(result.error.message || "Không gửi được mã. Hãy thử lại sau.");
-      else { setOtpSent(true); setAuthMessage("Mã xác minh đã được gửi. Kiểm tra hộp thư của bạn."); }
-    } catch { setAuthMessage("Không kết nối được máy chủ. Hãy thử lại."); }
-    finally { setAuthBusy(false); }
-  };
-
-  const verifyCode = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setAuthBusy(true); setAuthMessage("");
-    try {
-      const result = await authClient.signIn.emailOtp({ email: email.trim(), otp: otp.trim() });
-      if (result.error) setAuthMessage(result.error.message || "Mã không hợp lệ hoặc đã hết hạn.");
-      else { setAuthMessage("Đã đăng nhập. Đang tải số lượt…"); setOtpSent(false); setOtp(""); }
-    } catch { setAuthMessage("Không kết nối được máy chủ. Hãy thử lại."); }
-    finally { setAuthBusy(false); }
+      const result = await authClient.signIn.social({ provider: "google", callbackURL: "/watermark" });
+      if (result.error) setAuthMessage("Không đăng nhập được bằng Google. Vui lòng thử lại sau.");
+    } catch {
+      setAuthMessage("Không kết nối được máy chủ. Vui lòng thử lại.");
+    } finally {
+      setAuthBusy(false);
+    }
   };
 
   const createPaymentOrder = async (tier: PaymentOrder["tier"]) => {
@@ -243,7 +231,7 @@ export default function WatermarkPage() {
   };
 
   const exportAll = async () => {
-    if (!session?.user) { setMessage("Đăng nhập bằng email đã xác minh để xuất ảnh."); document.getElementById("account")?.scrollIntoView({ behavior: "smooth" }); return; }
+    if (!session?.user) { setMessage("Đăng nhập bằng Google để xuất ảnh."); document.getElementById("account")?.scrollIntoView({ behavior: "smooth" }); return; }
     if (sourceType === "logo" && !logoFile) { setMessage("Chọn logo trước khi xuất."); return; }
     if (sourceType === "text" && !watermarkText.trim()) { setMessage("Nhập nội dung watermark trước khi xuất."); return; }
     setProcessing(true); setMessage("");
@@ -332,14 +320,13 @@ export default function WatermarkPage() {
           <div><p className="eyebrow">Tài khoản</p><h2 id="account-title">{session.user.email}</h2></div>
           <div className="quota-counter"><span>Số lượt còn lại</span><strong>{entitlement?.unlimited ? "∞" : entitlement?.remainingUses ?? (sessionPending ? "…" : "—")}</strong><small>{entitlement?.unlimited ? "Không giới hạn" : entitlement ? "Lượt xuất ảnh · không hết hạn" : entitlementError ? "Không tải được hạn mức · thử tải lại trang" : "Đang tải hạn mức"}</small></div>
         </> : <>
-          <div className="account-copy"><p className="eyebrow">Lượt xuất</p><h2 id="account-title">Đăng nhập bằng email</h2><p>Xác minh email để nhận 10 lượt miễn phí và lưu số lượt đã mua.</p></div>
-          <form className="auth-form" onSubmit={otpSent ? verifyCode : sendCode}>
-            <label htmlFor="account-email">Email của bạn</label>
-            <div className="auth-input-row"><input id="account-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="ban@example.com" disabled={otpSent} />
-              {otpSent ? <><input aria-label="Mã xác minh email" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={otp} onChange={(event) => setOtp(event.target.value)} placeholder="Mã 6 số" /><button className="button button-ink" type="submit" disabled={authBusy}>{authBusy ? "Đang xác minh…" : "Xác minh"}</button></> : <button className="button button-ink" type="submit" disabled={authBusy}>{authBusy ? "Đang gửi…" : "Gửi mã"}</button>}</div>
-            {otpSent && <button className="resend-button" type="button" onClick={() => { setOtpSent(false); setOtp(""); setAuthMessage(""); }}>Đổi email</button>}
+          <div className="account-copy"><p className="eyebrow">Lượt xuất</p><h2 id="account-title">Đăng nhập bằng Google</h2><p>Chọn tài khoản Google để nhận 10 lượt miễn phí và lưu số lượt đã mua.</p></div>
+          <div className="auth-form">
+            <button className="button button-ink" type="button" onClick={signInWithGoogle} disabled={authBusy || sessionPending}>
+              {authBusy ? "Đang mở Google…" : "Đăng nhập bằng Google"}
+            </button>
             {authMessage && <p className="form-message" role="status">{authMessage}</p>}
-          </form>
+          </div>
         </>}
         {!session?.user && <p className="account-price-note">Gói 10.000₫ thêm 50 lượt · Gói 20.000₫ không giới hạn. <Link href="/#bang-gia">Chi tiết giá</Link></p>}
         {session?.user && <div className="sepay-purchase">

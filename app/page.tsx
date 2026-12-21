@@ -64,13 +64,13 @@ export default function Home() {
         <div className="pricing-intro">
           <p className="eyebrow">Dùng thử rồi chọn</p>
           <h2 id="pricing-title">Giá rõ ràng.<br />Lượt dùng không hết hạn.</h2>
-          <p>Tài khoản miễn phí cần xác minh email. Gói trả phí được cộng tự động sau khi SePay xác nhận giao dịch.</p>
+          <p>Đăng nhập bằng Google để nhận lượt miễn phí. Gói trả phí được cộng tự động sau khi SePay xác nhận giao dịch.</p>
         </div>
         <div className="price-list">
           <article className="price-row">
             <div><span className="price-label">01 / Bắt đầu</span><h3>Miễn phí</h3></div>
             <p className="price-amount">0₫</p>
-            <p className="price-detail">10 lượt xuất<br />cho tài khoản đã xác minh</p>
+            <p className="price-detail">10 lượt xuất<br />cho tài khoản Google</p>
             <Link href="/watermark#account" className="price-link">Tạo tài khoản <span aria-hidden="true">↗</span></Link>
           </article>
           <article className="price-row">
@@ -85,7 +85,7 @@ export default function Home() {
             <p className="price-detail">Xuất không giới hạn<br />không hết hạn</p>
             <Link href="/watermark#account" className="price-link">Mua qua SePay <span aria-hidden="true">↗</span></Link>
           </article>
-          <p className="pricing-footnote">Đăng nhập bằng email đã xác minh để tạo mã đơn riêng. Khi chuyển khoản, thay nội dung QR bằng mã đó để hệ thống cộng gói đúng tài khoản.</p>
+          <p className="pricing-footnote">Đăng nhập bằng Google để tạo mã đơn riêng. Khi chuyển khoản, thay nội dung QR bằng mã đó để hệ thống cộng gói đúng tài khoản.</p>
         </div>
       </section>
 
