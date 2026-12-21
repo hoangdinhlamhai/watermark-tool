@@ -13,9 +13,15 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "WatermarkPro - Thêm Watermark Chuyên Nghiệp & Miễn Phí",
-  description: "Công cụ thêm watermark ảnh trực tuyến miễn phí. Hỗ trợ text watermark, logo watermark, xử lý hàng loạt. Bảo vệ bản quyền hình ảnh của bạn ngay hôm nay!",
-  keywords: ["watermark", "thêm watermark", "watermark ảnh", "bảo vệ ảnh", "copyright", "logo watermark"],
+  title: "Senlyzer Watermark — Đóng dấu ảnh trên trình duyệt",
+  description: "Thêm watermark chữ hoặc logo lên nhiều ảnh. Xem trước và xuất PNG, JPEG, WebP ngay trên thiết bị.",
+  keywords: ["watermark", "đóng dấu ảnh", "logo watermark", "xử lý ảnh hàng loạt"],
+  openGraph: {
+    title: "Senlyzer Watermark",
+    description: "Đóng dấu ảnh ngay trên trình duyệt của bạn.",
+    type: "website",
+    locale: "vi_VN",
+  },
 };
 
 export default function RootLayout({
@@ -24,7 +30,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="vi">
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >

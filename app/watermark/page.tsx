@@ -1,608 +1,392 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { authClient } from "@/lib/auth-client";
+import {
+  createImageArchive,
+  exportWatermarkedImage,
+  renderPreview,
+  validateImageFiles,
+  type ImageFormat,
+  type WatermarkPosition,
+  type WatermarkSettings,
+} from "@/lib/watermark";
+import type { RenderedImage } from "@/lib/watermark/types";
 
-type WatermarkPosition =
-    | "top-left"
-    | "top-center"
-    | "top-right"
-    | "center-left"
-    | "center"
-    | "center-right"
-    | "bottom-left"
-    | "bottom-center"
-    | "bottom-right";
+type Entry = {
+  id: string;
+  file: File;
+  sourceUrl: string;
+  status: "ready" | "processing" | "accepted" | "error";
+  message?: string;
+  output?: RenderedImage;
+  previousOutput?: RenderedImage;
+  operationId?: string;
+  retryQuota?: boolean;
+  forceRender?: boolean;
+};
+type Entitlement = { plan: string; remainingUses: number | null; unlimited: boolean };
+type PaymentOrder = { orderCode: string; tier: "basic" | "pro"; amountVnd: number; status: "pending" | "paid"; createdAt: string; paidAt?: string | null };
 
-interface ImageFile {
-    id: string;
-    file: File;
-    preview: string;
-    processedUrl?: string;
+const positions: Array<{ key: WatermarkPosition; label: string }> = [
+  { key: "top-left", label: "Trên trái" }, { key: "top-center", label: "Trên giữa" }, { key: "top-right", label: "Trên phải" },
+  { key: "center-left", label: "Giữa trái" }, { key: "center", label: "Chính giữa" }, { key: "center-right", label: "Giữa phải" },
+  { key: "bottom-left", label: "Dưới trái" }, { key: "bottom-center", label: "Dưới giữa" }, { key: "bottom-right", label: "Dưới phải" },
+];
+
+function downloadBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export default function WatermarkTool() {
-    const [images, setImages] = useState<ImageFile[]>([]);
-    const [position, setPosition] = useState<WatermarkPosition>("bottom-right");
-    const [opacity, setOpacity] = useState(70);
-    const [scale, setScale] = useState(20);
-    const [padding, setPadding] = useState(20);
-    const [isProcessing, setIsProcessing] = useState(false);
-    const [watermarkLoaded, setWatermarkLoaded] = useState(false);
-    const fileInputRef = useRef<HTMLInputElement>(null);
-    const watermarkImageRef = useRef<HTMLImageElement | null>(null);
+export default function WatermarkPage() {
+  const { data: session, isPending: sessionPending } = authClient.useSession();
+  const [email, setEmail] = useState("");
+  const [otp, setOtp] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [entitlement, setEntitlement] = useState<Entitlement | null>(null);
+  const [entitlementError, setEntitlementError] = useState(false);
+  const [paymentOrder, setPaymentOrder] = useState<PaymentOrder | null>(null);
+  const [paymentBusy, setPaymentBusy] = useState(false);
+  const [paymentMessage, setPaymentMessage] = useState("");
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [message, setMessage] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const [sourceType, setSourceType] = useState<"text" | "logo">("text");
+  const [watermarkText, setWatermarkText] = useState("© Senlyzer");
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [position, setPosition] = useState<WatermarkPosition>("bottom-right");
+  const [opacity, setOpacity] = useState(72);
+  const [scale, setScale] = useState(18);
+  const [padding, setPadding] = useState(28);
+  const [format, setFormat] = useState<ImageFormat>("png");
+  const [jpegBackground, setJpegBackground] = useState("#ffffff");
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [previewError, setPreviewError] = useState("");
+  const [processing, setProcessing] = useState(false);
+  const [progress, setProgress] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const entriesRef = useRef<Entry[]>(entries);
+  const addQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const firstFile = entries[0]?.file;
 
-    // Load watermark image on mount
-    useEffect(() => {
-        const img = document.createElement("img");
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-            watermarkImageRef.current = img;
-            setWatermarkLoaded(true);
-        };
-        img.src = "/senlyzer-watermark.svg";
-    }, []);
+  const settings = useMemo<WatermarkSettings>(() => ({
+    source: sourceType === "text"
+      ? { type: "text", text: watermarkText || "Watermark", color: "#ffffff", fontFamily: "Arial, sans-serif", fontWeight: 700 }
+      : { type: "logo", file: logoFile ?? new Blob() },
+    position, opacity, scale, padding,
+  }), [sourceType, watermarkText, logoFile, position, opacity, scale, padding]);
 
-    const handleFileSelect = useCallback(
-        (e: React.ChangeEvent<HTMLInputElement>) => {
-            const files = Array.from(e.target.files || []);
-            const newImages: ImageFile[] = files
-                .filter((file) => file.type.startsWith("image/"))
-                .map((file) => ({
-                    id: Math.random().toString(36).substring(7),
-                    file,
-                    preview: URL.createObjectURL(file),
-                }));
-            setImages((prev) => [...prev, ...newImages]);
-        },
-        []
-    );
+  const refreshEntitlement = useCallback(async () => {
+    try {
+      const response = await fetch("/api/usage", { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load usage");
+      setEntitlement(await response.json() as Entitlement);
+      setEntitlementError(false);
+    } catch { setEntitlementError(true); }
+  }, []);
 
-    const handleDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-        e.preventDefault();
-        const files = Array.from(e.dataTransfer.files);
-        const newImages: ImageFile[] = files
-            .filter((file) => file.type.startsWith("image/"))
-            .map((file) => ({
-                id: Math.random().toString(36).substring(7),
-                file,
-                preview: URL.createObjectURL(file),
-            }));
-        setImages((prev) => [...prev, ...newImages]);
-    }, []);
+  const activeOrderCode = paymentOrder?.orderCode;
+  const activeOrderStatus = paymentOrder?.status;
 
-    const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-        e.preventDefault();
-    }, []);
+  useEffect(() => {
+    if (!session?.user) return;
+    let active = true;
+    fetch("/api/usage", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Không tải được số lượt hiện có.");
+      return response.json() as Promise<Entitlement>;
+    }).then((value) => { if (active) { setEntitlement(value); setEntitlementError(false); } }).catch(() => { if (active) { setEntitlement(null); setEntitlementError(true); } });
+    return () => { active = false; };
+  }, [session?.user]);
 
-    const removeImage = useCallback((id: string) => {
-        setImages((prev) => {
-            const img = prev.find((i) => i.id === id);
-            if (img) {
-                URL.revokeObjectURL(img.preview);
-                if (img.processedUrl) URL.revokeObjectURL(img.processedUrl);
+  useEffect(() => {
+    if (!session?.user || !activeOrderCode || activeOrderStatus !== "pending") return;
+    let active = true;
+    let timer: number;
+    const pollOrder = async () => {
+      try {
+        const response = await fetch(`/api/payments/sepay/order?code=${encodeURIComponent(activeOrderCode)}`, { cache: "no-store" });
+        if (response.ok) {
+          const updated = await response.json() as PaymentOrder;
+          if (active) {
+            setPaymentOrder(updated);
+            if (updated.status === "paid") {
+              setPaymentMessage("Đã nhận thanh toán. Gói đã được cộng vào tài khoản.");
+              await refreshEntitlement();
+              return;
             }
-            return prev.filter((i) => i.id !== id);
-        });
-    }, []);
-
-    const getWatermarkPosition = (
-        canvasWidth: number,
-        canvasHeight: number,
-        wmWidth: number,
-        wmHeight: number
-    ) => {
-        const pad = padding;
-        const positions: Record<WatermarkPosition, { x: number; y: number }> = {
-            "top-left": { x: pad, y: pad },
-            "top-center": { x: (canvasWidth - wmWidth) / 2, y: pad },
-            "top-right": { x: canvasWidth - wmWidth - pad, y: pad },
-            "center-left": { x: pad, y: (canvasHeight - wmHeight) / 2 },
-            center: {
-                x: (canvasWidth - wmWidth) / 2,
-                y: (canvasHeight - wmHeight) / 2,
-            },
-            "center-right": {
-                x: canvasWidth - wmWidth - pad,
-                y: (canvasHeight - wmHeight) / 2,
-            },
-            "bottom-left": { x: pad, y: canvasHeight - wmHeight - pad },
-            "bottom-center": {
-                x: (canvasWidth - wmWidth) / 2,
-                y: canvasHeight - wmHeight - pad,
-            },
-            "bottom-right": {
-                x: canvasWidth - wmWidth - pad,
-                y: canvasHeight - wmHeight - pad,
-            },
-        };
-        return positions[position];
-    };
-
-    const processImage = async (imageFile: ImageFile): Promise<string> => {
-        return new Promise((resolve, reject) => {
-            const img = document.createElement("img");
-            img.onload = () => {
-                const canvas = document.createElement("canvas");
-                const ctx = canvas.getContext("2d");
-                if (!ctx || !watermarkImageRef.current) {
-                    reject(new Error("Canvas context not available"));
-                    return;
-                }
-
-                canvas.width = img.width;
-                canvas.height = img.height;
-
-                // Draw original image
-                ctx.drawImage(img, 0, 0);
-
-                // Calculate watermark size
-                const wmWidth = (img.width * scale) / 100;
-                const wmHeight =
-                    (wmWidth / watermarkImageRef.current.width) *
-                    watermarkImageRef.current.height;
-
-                // Get position
-                const pos = getWatermarkPosition(
-                    canvas.width,
-                    canvas.height,
-                    wmWidth,
-                    wmHeight
-                );
-
-                // Draw watermark with opacity
-                ctx.globalAlpha = opacity / 100;
-                ctx.drawImage(watermarkImageRef.current, pos.x, pos.y, wmWidth, wmHeight);
-                ctx.globalAlpha = 1;
-
-                // Convert to blob URL
-                canvas.toBlob(
-                    (blob) => {
-                        if (blob) {
-                            resolve(URL.createObjectURL(blob));
-                        } else {
-                            reject(new Error("Failed to create blob"));
-                        }
-                    },
-                    "image/png",
-                    0.95
-                );
-            };
-            img.onerror = () => reject(new Error("Failed to load image"));
-            img.src = imageFile.preview;
-        });
-    };
-
-    const processAllImages = async () => {
-        if (!watermarkLoaded || images.length === 0) return;
-
-        setIsProcessing(true);
-        try {
-            const processedImages = await Promise.all(
-                images.map(async (img) => {
-                    const processedUrl = await processImage(img);
-                    return { ...img, processedUrl };
-                })
-            );
-            setImages(processedImages);
-        } catch (error) {
-            console.error("Error processing images:", error);
+          }
         }
-        setIsProcessing(false);
+      } catch { /* Keep the pending order visible; the next poll can recover. */ }
+      if (active) timer = window.setTimeout(pollOrder, 6_000);
     };
+    timer = window.setTimeout(pollOrder, 4_000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [session?.user, activeOrderCode, activeOrderStatus, refreshEntitlement]);
 
-    const downloadImage = (imageFile: ImageFile) => {
-        const url = imageFile.processedUrl || imageFile.preview;
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `watermarked_${imageFile.file.name}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-    };
+  useEffect(() => {
+    let active = true;
+    let createdUrl = "";
+    if (!firstFile || (sourceType === "logo" && !logoFile) || (sourceType === "text" && !watermarkText.trim())) {
+      Promise.resolve().then(() => { if (active) { setPreviewUrl(""); setPreviewError(""); } });
+      return () => { active = false; };
+    }
+    renderPreview(firstFile, settings).then((blob) => {
+      createdUrl = URL.createObjectURL(blob);
+      if (active) { setPreviewUrl(createdUrl); setPreviewError(""); }
+      else URL.revokeObjectURL(createdUrl);
+    }).catch((error: unknown) => {
+      if (active) {
+        setPreviewUrl("");
+        setPreviewError(error instanceof Error ? error.message : "Không tạo được bản xem trước.");
+      }
+    });
+    return () => { active = false; if (createdUrl) URL.revokeObjectURL(createdUrl); };
+  }, [firstFile, settings, sourceType, logoFile, watermarkText]);
 
-    const downloadAllImages = () => {
-        images.forEach((img) => {
-            if (img.processedUrl) {
-                downloadImage(img);
-            }
+  useEffect(() => { entriesRef.current = entries; }, [entries]);
+  useEffect(() => () => {
+    entriesRef.current.forEach((entry) => URL.revokeObjectURL(entry.sourceUrl));
+  }, []);
+
+  const addFiles = useCallback((files: FileList | File[]) => {
+    const list = Array.from(files);
+    addQueueRef.current = addQueueRef.current.then(async () => {
+      const currentEntries = entriesRef.current;
+      const totalBytes = currentEntries.reduce((total, entry) => total + entry.file.size, 0);
+      const validation = await validateImageFiles(list, currentEntries.length, totalBytes);
+      if (validation.rejected.length) setMessage(validation.rejected.map((item) => `${item.file.name}: ${item.reason}`).join(" · "));
+      if (validation.accepted.length) {
+        const additions = validation.accepted.map(({ file }) => ({
+          id: crypto.randomUUID(), file, sourceUrl: URL.createObjectURL(file), status: "ready" as const,
+        }));
+        entriesRef.current = [...entriesRef.current, ...additions];
+        setEntries(entriesRef.current);
+        if (!validation.rejected.length) setMessage(`${validation.accepted.length} ảnh đã sẵn sàng. Ảnh vẫn nằm trên thiết bị của bạn.`);
+      }
+    }).catch(() => setMessage("Không thể thêm ảnh. Hãy thử lại."));
+  }, []);
+
+  const addLogo = async (file: File | undefined) => {
+    if (!file) return;
+    const validation = await validateImageFiles([file]);
+    if (!validation.accepted.length) {
+      setMessage(validation.rejected[0]?.reason || "Logo phải là PNG, JPEG hoặc WebP, tối đa 20 MB.");
+      setLogoFile(null);
+      return;
+    }
+    setLogoFile(file);
+    setMessage(`Đã chọn logo ${file.name}.`);
+  };
+
+  const removeEntry = (id: string) => {
+    const removed = entriesRef.current.find((entry) => entry.id === id);
+    if (removed) URL.revokeObjectURL(removed.sourceUrl);
+    entriesRef.current = entriesRef.current.filter((entry) => entry.id !== id);
+    setEntries(entriesRef.current);
+  };
+
+  const sendCode = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setAuthBusy(true); setAuthMessage("");
+    try {
+      const result = await authClient.emailOtp.sendVerificationOtp({ email: email.trim(), type: "sign-in" });
+      if (result.error) setAuthMessage(result.error.message || "Không gửi được mã. Hãy thử lại sau.");
+      else { setOtpSent(true); setAuthMessage("Mã xác minh đã được gửi. Kiểm tra hộp thư của bạn."); }
+    } catch { setAuthMessage("Không kết nối được máy chủ. Hãy thử lại."); }
+    finally { setAuthBusy(false); }
+  };
+
+  const verifyCode = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setAuthBusy(true); setAuthMessage("");
+    try {
+      const result = await authClient.signIn.emailOtp({ email: email.trim(), otp: otp.trim() });
+      if (result.error) setAuthMessage(result.error.message || "Mã không hợp lệ hoặc đã hết hạn.");
+      else { setAuthMessage("Đã đăng nhập. Đang tải số lượt…"); setOtpSent(false); setOtp(""); }
+    } catch { setAuthMessage("Không kết nối được máy chủ. Hãy thử lại."); }
+    finally { setAuthBusy(false); }
+  };
+
+  const createPaymentOrder = async (tier: PaymentOrder["tier"]) => {
+    setPaymentBusy(true);
+    setPaymentMessage("");
+    try {
+      const response = await fetch("/api/payments/sepay/order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tier }),
+      });
+      const result = await response.json() as PaymentOrder & { error?: string };
+      if (!response.ok) { setPaymentMessage(result.error || "Không tạo được mã thanh toán."); return; }
+      setPaymentOrder(result);
+      setPaymentMessage("Đơn đã tạo. Dùng mã chuyển khoản bên dưới để gắn giao dịch với tài khoản.");
+    } catch { setPaymentMessage("Không kết nối được máy chủ. Hãy thử lại."); }
+    finally { setPaymentBusy(false); }
+  };
+
+  const copyPaymentCode = async () => {
+    if (!paymentOrder) return;
+    try {
+      await navigator.clipboard.writeText(paymentOrder.orderCode);
+      setPaymentMessage("Đã sao chép mã chuyển khoản.");
+    } catch { setPaymentMessage("Hãy chọn và sao chép mã chuyển khoản hiển thị bên dưới."); }
+  };
+
+  const exportAll = async () => {
+    if (!session?.user) { setMessage("Đăng nhập bằng email đã xác minh để xuất ảnh."); document.getElementById("account")?.scrollIntoView({ behavior: "smooth" }); return; }
+    if (sourceType === "logo" && !logoFile) { setMessage("Chọn logo trước khi xuất."); return; }
+    if (sourceType === "text" && !watermarkText.trim()) { setMessage("Nhập nội dung watermark trước khi xuất."); return; }
+    setProcessing(true); setMessage("");
+    const candidates = entries.filter((entry) => entry.status !== "accepted");
+    let failedCount = 0;
+    for (let index = 0; index < candidates.length; index++) {
+      const entry = candidates[index];
+      setProgress(`Đang xử lý ${index + 1}/${candidates.length}: ${entry.file.name}`);
+      setEntries((current) => current.map((item) => item.id === entry.id ? { ...item, status: "processing", message: undefined } : item));
+      let output = entry.output;
+      let operationId = entry.operationId;
+      try {
+        output = entry.forceRender ? await exportWatermarkedImage(entry.file, settings, { format, jpegBackground }) : output ?? await exportWatermarkedImage(entry.file, settings, { format, jpegBackground });
+        operationId = operationId ?? crypto.randomUUID();
+        setEntries((current) => current.map((item) => item.id === entry.id ? { ...item, output, operationId } : item));
+        const response = await fetch("/api/usage", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ operationId }),
         });
-    };
+        const result = await response.json() as { remainingUses?: number | null; unlimited?: boolean; error?: string };
+        if (!response.ok) {
+          setEntries((current) => current.map((item) => item.id === entry.id ? {
+            ...item, status: "error", output, operationId, retryQuota: response.status !== 409,
+            message: response.status === 409 ? "Đã hết lượt. Ảnh này chưa được xuất." : (result.error || "Chưa ghi nhận được lượt. Có thể thử lại."),
+          } : item));
+          failedCount += 1;
+          if (response.status === 409) break;
+          continue;
+        }
+        setEntitlement((current) => current ? { ...current, remainingUses: result.remainingUses ?? null, unlimited: Boolean(result.unlimited) } : current);
+        setEntries((current) => current.map((item) => item.id === entry.id ? { ...item, status: "accepted", output, operationId, retryQuota: false, forceRender: false, message: "Đã xuất · đã ghi nhận 1 lượt" } : item));
+      } catch {
+        failedCount += 1;
+        setEntries((current) => current.map((item) => item.id === entry.id ? {
+          ...item, status: "error", output, operationId, retryQuota: Boolean(output && operationId),
+          message: output ? "Chưa nhận được xác nhận lượt. Thử lại để kiểm tra cùng yêu cầu." : "Không tạo được ảnh. Kiểm tra file rồi thử lại.",
+        } : item));
+      }
+    }
+    await refreshEntitlement();
+    setProgress(""); setProcessing(false);
+    setMessage(failedCount ? `${failedCount} ảnh chưa xuất được. Xem thông báo bên cạnh từng ảnh để thử lại.` : "Hoàn tất. Tải từng ảnh hoặc gom các ảnh đã xuất vào ZIP.");
+  };
 
-    const clearAll = () => {
-        images.forEach((img) => {
-            URL.revokeObjectURL(img.preview);
-            if (img.processedUrl) URL.revokeObjectURL(img.processedUrl);
-        });
-        setImages([]);
-    };
+  const retryQuota = async (entry: Entry) => {
+    if (!entry.output || !entry.operationId) return;
+    setMessage("");
+    try {
+      const response = await fetch("/api/usage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operationId: entry.operationId }) });
+      const result = await response.json() as { remainingUses?: number | null; unlimited?: boolean; error?: string };
+      if (!response.ok) { setMessage(result.error || "Chưa ghi nhận được lượt. Hãy thử lại."); return; }
+      setEntries((current) => current.map((item) => item.id === entry.id ? { ...item, status: "accepted", retryQuota: false, message: "Đã xuất · đã ghi nhận 1 lượt" } : item));
+      await refreshEntitlement();
+    } catch { setMessage("Không kết nối được máy chủ. Hãy thử lại cùng yêu cầu này."); }
+  };
 
-    const positionLabels: Record<WatermarkPosition, string> = {
-        "top-left": "Trên - Trái",
-        "top-center": "Trên - Giữa",
-        "top-right": "Trên - Phải",
-        "center-left": "Giữa - Trái",
-        center: "Chính giữa",
-        "center-right": "Giữa - Phải",
-        "bottom-left": "Dưới - Trái",
-        "bottom-center": "Dưới - Giữa",
-        "bottom-right": "Dưới - Phải",
-    };
+  const downloadZip = async () => {
+    const outputs = entries.filter((entry) => entry.status === "accepted" && entry.output).map((entry) => entry.output!);
+    if (!outputs.length) return;
+    try {
+      const archive = await createImageArchive(outputs, "senlyzer-watermark.zip");
+      downloadBlob(archive, "senlyzer-watermark.zip");
+      setMessage("ZIP đã tạo. Mỗi ảnh bên dưới vẫn có thể tải riêng.");
+    } catch {
+      setMessage("Không tạo được ZIP. Các ảnh đã xuất vẫn có nút tải riêng bên dưới.");
+    }
+  };
 
-    return (
-        <div className="min-h-screen bg-background text-foreground">
-            {/* Navigation */}
-            <nav className="fixed top-0 left-0 right-0 z-50 glass">
-                <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-                    <Link href="/" className="flex items-center gap-2">
-                        <Image
-                            src="/senlyzer-logo.svg"
-                            alt="Senlyzer Logo"
-                            width={150}
-                            height={40}
-                            className="h-10 w-auto"
-                        />
-                    </Link>
-                    <Link
-                        href="/"
-                        className="px-6 py-2.5 rounded-full glass text-foreground font-medium hover:bg-white/10 transition-colors"
-                    >
-                        Trang chủ
-                    </Link>
-                </div>
-            </nav>
+  const acceptedCount = entries.filter((entry) => entry.status === "accepted").length;
 
-            <main className="pt-28 pb-16 px-6">
-                <div className="max-w-7xl mx-auto">
-                    {/* Header */}
-                    <div className="text-center mb-12">
-                        <h1 className="text-4xl md:text-5xl font-bold mb-4">
-                            <span className="bg-gradient-to-r from-primary-light via-secondary to-accent bg-clip-text text-transparent">
-                                Thêm Watermark
-                            </span>
-                        </h1>
-                        <p className="text-foreground/60 text-lg max-w-2xl mx-auto">
-                            Upload ảnh, tùy chỉnh watermark và tải về ngay lập tức. Mọi thứ
-                            được xử lý trực tiếp trên trình duyệt của bạn.
-                        </p>
-                    </div>
+  return (
+    <main className="tool-shell">
+      <a className="skip-link" href="#workspace">Bỏ qua điều hướng</a>
+      <header className="topbar tool-topbar">
+        <Link href="/" className="brand" aria-label="Trở về Senlyzer Watermark"><Image src="/senlyzer-logo.svg" alt="Senlyzer" width={132} height={35} /><span className="brand-divider" /><span className="brand-product">Watermark</span></Link>
+        <nav className="topnav" aria-label="Điều hướng"><Link href="/#bang-gia">Bảng giá</Link>{session?.user ? <button className="button button-outline button-small" onClick={async () => { await authClient.signOut(); setEntitlement(null); setPaymentOrder(null); setPaymentMessage(""); }}>Đăng xuất</button> : <a className="button button-ink button-small" href="#account">Đăng nhập</a>}</nav>
+      </header>
 
-                    <div className="grid lg:grid-cols-3 gap-8">
-                        {/* Left Panel - Settings */}
-                        <div className="lg:col-span-1 space-y-6">
-                            {/* Watermark Preview */}
-                            <div className="p-6 rounded-2xl glass">
-                                <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-                                    <svg
-                                        className="w-5 h-5 text-primary"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
-                                        />
-                                    </svg>
-                                    Logo Watermark
-                                </h3>
-                                <div className="bg-white/5 rounded-xl p-4 flex items-center justify-center">
-                                    <Image
-                                        src="/senlyzer-watermark.svg"
-                                        alt="Senlyzer Watermark"
-                                        width={150}
-                                        height={40}
-                                        className="opacity-80"
-                                    />
-                                </div>
-                            </div>
+      <section className="tool-heading">
+        <div><p className="eyebrow"><span className="eyebrow-rule" />Xử lý trên trình duyệt</p><h1>Đóng dấu ảnh</h1><p>Chọn ảnh, chỉnh dấu, xem trước rồi xuất. Tệp ảnh không được gửi lên máy chủ.</p></div>
+        <div className="privacy-stamp"><span aria-hidden="true">◉</span><span>Ảnh nằm<br />trên thiết bị này</span></div>
+      </section>
 
-                            {/* Position */}
-                            <div className="p-6 rounded-2xl glass">
-                                <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-                                    <svg
-                                        className="w-5 h-5 text-primary"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z"
-                                        />
-                                    </svg>
-                                    Vị trí
-                                </h3>
-                                <div className="grid grid-cols-3 gap-2">
-                                    {(Object.keys(positionLabels) as WatermarkPosition[]).map(
-                                        (pos) => (
-                                            <button
-                                                key={pos}
-                                                onClick={() => setPosition(pos)}
-                                                className={`p-3 rounded-lg text-xs font-medium transition-all ${position === pos
-                                                        ? "bg-gradient-to-r from-primary to-secondary text-white"
-                                                        : "bg-white/5 hover:bg-white/10 text-foreground/70"
-                                                    }`}
-                                            >
-                                                {positionLabels[pos]}
-                                            </button>
-                                        )
-                                    )}
-                                </div>
-                            </div>
+      <section className="account-band" id="account" aria-labelledby="account-title">
+        {session?.user ? <>
+          <div><p className="eyebrow">Tài khoản</p><h2 id="account-title">{session.user.email}</h2></div>
+          <div className="quota-counter"><span>Số lượt còn lại</span><strong>{entitlement?.unlimited ? "∞" : entitlement?.remainingUses ?? (sessionPending ? "…" : "—")}</strong><small>{entitlement?.unlimited ? "Không giới hạn" : entitlement ? "Lượt xuất ảnh · không hết hạn" : entitlementError ? "Không tải được hạn mức · thử tải lại trang" : "Đang tải hạn mức"}</small></div>
+        </> : <>
+          <div className="account-copy"><p className="eyebrow">Lượt xuất</p><h2 id="account-title">Đăng nhập bằng email</h2><p>Xác minh email để nhận 10 lượt miễn phí và lưu số lượt đã mua.</p></div>
+          <form className="auth-form" onSubmit={otpSent ? verifyCode : sendCode}>
+            <label htmlFor="account-email">Email của bạn</label>
+            <div className="auth-input-row"><input id="account-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="ban@example.com" disabled={otpSent} />
+              {otpSent ? <><input aria-label="Mã xác minh email" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={otp} onChange={(event) => setOtp(event.target.value)} placeholder="Mã 6 số" /><button className="button button-ink" type="submit" disabled={authBusy}>{authBusy ? "Đang xác minh…" : "Xác minh"}</button></> : <button className="button button-ink" type="submit" disabled={authBusy}>{authBusy ? "Đang gửi…" : "Gửi mã"}</button>}</div>
+            {otpSent && <button className="resend-button" type="button" onClick={() => { setOtpSent(false); setOtp(""); setAuthMessage(""); }}>Đổi email</button>}
+            {authMessage && <p className="form-message" role="status">{authMessage}</p>}
+          </form>
+        </>}
+        {!session?.user && <p className="account-price-note">Gói 10.000₫ thêm 50 lượt · Gói 20.000₫ không giới hạn. <Link href="/#bang-gia">Chi tiết giá</Link></p>}
+        {session?.user && <div className="sepay-purchase">
+          <div className="purchase-heading"><div><strong>Mua lượt qua SePay</strong><p>Chọn gói để tạo mã riêng cho tài khoản này. Giao dịch hợp lệ sẽ tự cộng lượt.</p></div><span className="sepay-mark">SEPAY · VIETQR</span></div>
+          {!paymentOrder ? <div className="purchase-options"><button type="button" className="button button-outline" disabled={paymentBusy} onClick={() => createPaymentOrder("basic")}>{paymentBusy ? "Đang tạo mã…" : "Basic · 10.000₫ · 50 lượt"}</button><button type="button" className="button button-ink" disabled={paymentBusy} onClick={() => createPaymentOrder("pro")}>{paymentBusy ? "Đang tạo mã…" : "Pro · 20.000₫ · Không giới hạn"}</button></div> : <div className="payment-instruction">
+            <div className="payment-qr-frame"><Image src={paymentOrder.tier === "basic" ? "/qr-vietqr-sepay-basic.png" : "/qr-vietqr-sepay-pro.png"} alt={`Mã QR SePay cho gói ${paymentOrder.tier === "basic" ? "Basic 10.000 đồng" : "Pro 20.000 đồng"}`} width={170} height={216} unoptimized /></div>
+            <div className="payment-steps"><p className="payment-tier-label">Gói {paymentOrder.tier === "basic" ? "Basic · 10.000₫" : "Pro · 20.000₫"}</p><h3>{paymentOrder.status === "paid" ? "Đã thanh toán" : "Quét QR để chuyển khoản"}</h3><p>Trong ứng dụng ngân hàng, thay nội dung có sẵn bằng mã riêng này:</p><div className="payment-code"><code>{paymentOrder.orderCode}</code><button type="button" className="file-action" onClick={copyPaymentCode}>Sao chép</button></div><p className="payment-reminder">Giữ đúng số tiền trên QR và chỉ chuyển khoản một lần cho mã này. Đơn chỉ được cộng gói khi SePay báo giao dịch vào thành công.</p><button type="button" className="text-button" onClick={() => { setPaymentOrder(null); setPaymentMessage(""); }}>Tạo đơn khác</button></div>
+          </div>}
+          {paymentMessage && <p className="payment-status" role="status" aria-live="polite">{paymentMessage}</p>}
+        </div>}
+      </section>
 
-                            {/* Controls */}
-                            <div className="p-6 rounded-2xl glass space-y-6">
-                                <h3 className="text-lg font-semibold flex items-center gap-2">
-                                    <svg
-                                        className="w-5 h-5 text-primary"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"
-                                        />
-                                    </svg>
-                                    Tùy chỉnh
-                                </h3>
+      <section className="workspace" id="workspace" aria-label="Không gian đóng dấu ảnh">
+        <aside className="settings-panel">
+          <div className="panel-title"><span className="panel-number">01</span><h2>Thiết lập dấu</h2></div>
+          <fieldset className="source-toggle"><legend>Loại watermark</legend><label><input type="radio" name="source-type" checked={sourceType === "text"} onChange={() => setSourceType("text")} /> Chữ</label><label><input type="radio" name="source-type" checked={sourceType === "logo"} onChange={() => setSourceType("logo")} /> Logo</label></fieldset>
+          {sourceType === "text" ? <label className="field-label" htmlFor="watermark-text">Nội dung chữ<input id="watermark-text" value={watermarkText} onChange={(event) => setWatermarkText(event.target.value)} maxLength={80} placeholder="© Tên của bạn" /></label> : <div className="field-label">Tệp logo<button type="button" className="button button-outline file-pick" onClick={() => logoInputRef.current?.click()}>{logoFile?.name ?? "Chọn ảnh logo"}</button><input ref={logoInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="visually-hidden" onChange={(event) => { void addLogo(event.target.files?.[0]); event.target.value = ""; }} /></div>}
+          <fieldset className="position-field"><legend>Vị trí</legend><div className="position-grid">{positions.map(({ key, label }) => <button key={key} type="button" className={position === key ? "position-dot selected" : "position-dot"} aria-label={label} aria-pressed={position === key} title={label} onClick={() => setPosition(key)}><span /></button>)}</div><p className="selected-position">{positions.find((item) => item.key === position)?.label}</p></fieldset>
+          <label className="range-field">Độ mờ <span>{opacity}%</span><input type="range" min="10" max="100" value={opacity} onChange={(event) => setOpacity(Number(event.target.value))} /></label>
+          <label className="range-field">Kích thước <span>{scale}%</span><input type="range" min="5" max="50" value={scale} onChange={(event) => setScale(Number(event.target.value))} /></label>
+          <label className="range-field">Lề <span>{padding} px</span><input type="range" min="0" max="100" value={padding} onChange={(event) => setPadding(Number(event.target.value))} /></label>
+          <label className="field-label" htmlFor="output-format">Định dạng xuất<select id="output-format" value={format} onChange={(event) => setFormat(event.target.value as ImageFormat)}><option value="png">PNG · giữ nền trong suốt</option><option value="jpeg">JPEG · nền trắng</option><option value="webp">WebP · dung lượng gọn</option></select></label>
+          <p className="helper-note">Hỗ trợ PNG, JPEG, WebP. GIF động không được hỗ trợ.</p>
+        </aside>
 
-                                {/* Opacity */}
-                                <div>
-                                    <label className="block text-sm text-foreground/70 mb-2">
-                                        Độ trong suốt: {opacity}%
-                                    </label>
-                                    <input
-                                        type="range"
-                                        min="10"
-                                        max="100"
-                                        value={opacity}
-                                        onChange={(e) => setOpacity(Number(e.target.value))}
-                                        className="w-full h-2 bg-white/10 rounded-lg appearance-none cursor-pointer accent-primary"
-                                    />
-                                </div>
+        <div className="image-workspace">
+          <div className="panel-title upload-title"><span className="panel-number">02</span><div><h2>Ảnh của bạn</h2><p>{entries.length ? `${entries.length} ảnh trong danh sách` : "Thêm ảnh để bắt đầu"}</p></div></div>
+          <div className={dragging ? "drop-zone is-dragging" : "drop-zone"} role="button" tabIndex={0} onClick={() => fileInputRef.current?.click()} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); fileInputRef.current?.click(); } }} onDragEnter={(event) => { event.preventDefault(); setDragging(true); }} onDragOver={(event) => event.preventDefault()} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files); }}>
+            <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.gif" multiple className="visually-hidden" onChange={(event) => { if (event.target.files) addFiles(event.target.files); event.target.value = ""; }} />
+            <span className="upload-symbol" aria-hidden="true">＋</span><span><strong>Kéo ảnh vào đây</strong><br />hoặc chọn từ thiết bị</span><small>PNG, JPEG, WebP · 20 MB/ảnh · tổng 200 MB</small>
+          </div>
 
-                                {/* Scale */}
-                                <div>
-                                    <label className="block text-sm text-foreground/70 mb-2">
-                                        Kích thước: {scale}%
-                                    </label>
-                                    <input
-                                        type="range"
-                                        min="5"
-                                        max="50"
-                                        value={scale}
-                                        onChange={(e) => setScale(Number(e.target.value))}
-                                        className="w-full h-2 bg-white/10 rounded-lg appearance-none cursor-pointer accent-primary"
-                                    />
-                                </div>
+          {entries.length > 0 ? <div className="preview-layout">
+            <figure className="main-preview"><div className="preview-image-wrap"><Image src={previewUrl || entries[0].sourceUrl} alt={previewUrl ? `Bản xem trước watermark trên ${entries[0].file.name}` : entries[0].file.name} fill unoptimized sizes="(max-width: 900px) 100vw, 60vw" className="preview-image" /></div><figcaption><span>Bản xem trước</span><span>{entries[0].file.name}</span></figcaption></figure>
+            <p className="preview-caption">{previewError ? `Chưa xem trước được: ${previewError}` : "Bản xem trước không trừ lượt. Mỗi ảnh được tính 1 lượt khi bản xuất hoàn tất và máy chủ xác nhận."}</p>
+          </div> : <div className="empty-workspace"><div className="empty-paper"><span className="crop-mark crop-a" /><span className="crop-mark crop-b" /><span className="empty-sun" /><span className="empty-horizon" /><span className="empty-hill" /><span className="empty-watermark">YOUR MARK</span></div><p>Ảnh xem trước sẽ xuất hiện ở đây</p></div>}
 
-                                {/* Padding */}
-                                <div>
-                                    <label className="block text-sm text-foreground/70 mb-2">
-                                        Khoảng cách: {padding}px
-                                    </label>
-                                    <input
-                                        type="range"
-                                        min="0"
-                                        max="100"
-                                        value={padding}
-                                        onChange={(e) => setPadding(Number(e.target.value))}
-                                        className="w-full h-2 bg-white/10 rounded-lg appearance-none cursor-pointer accent-primary"
-                                    />
-                                </div>
-                            </div>
+          {entries.length > 0 && <div className="file-list" aria-label="Danh sách ảnh">
+            <div className="file-list-heading"><h3>Danh sách xuất</h3><button type="button" className="text-button" disabled={processing} onClick={() => { entries.forEach((entry) => URL.revokeObjectURL(entry.sourceUrl)); entriesRef.current = []; setEntries([]); setMessage(""); }}>Xóa danh sách</button></div>
+            {entries.map((entry) => <article key={entry.id} className="file-row"><Image src={entry.sourceUrl} alt="" width={56} height={44} unoptimized className="file-thumb" /><div className="file-info"><strong title={entry.file.name}>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(1)} MB · {entry.status === "ready" ? "Sẵn sàng" : entry.status === "processing" ? "Đang xử lý" : entry.status === "accepted" ? "Đã xuất" : entry.message}</span></div>{entry.status === "accepted" && entry.output && <button type="button" className="file-action" aria-label={`Tải ${entry.output.fileName}`} onClick={() => downloadBlob(entry.output!.blob, entry.output!.fileName)}>Tải ảnh</button>}{entry.status !== "accepted" && entry.previousOutput && <button type="button" className="file-action" aria-label={`Tải bản đã xuất ${entry.previousOutput.fileName}`} onClick={() => downloadBlob(entry.previousOutput!.blob, entry.previousOutput!.fileName)}>Bản trước</button>}{entry.retryQuota ? <button type="button" className="file-action" onClick={() => retryQuota(entry)}>Thử lại</button> : entry.status === "accepted" ? <button type="button" className="remove-action" onClick={() => setEntries((current) => current.map((item) => item.id === entry.id ? { ...item, status: "ready", previousOutput: item.output, output: undefined, operationId: undefined, retryQuota: false, forceRender: true, message: "Lượt xuất trước đã tính. Bản mới sẽ trừ thêm 1 lượt." } : item))}>Xuất lại · 1 lượt</button> : <button type="button" className="remove-action" aria-label={`Xóa ${entry.file.name}`} disabled={entry.status === "processing" || processing} onClick={() => removeEntry(entry.id)}>Xóa</button>}</article>)}
+          </div>}
 
-                            {/* Action Buttons */}
-                            <div className="space-y-3">
-                                <button
-                                    onClick={processAllImages}
-                                    disabled={images.length === 0 || isProcessing || !watermarkLoaded}
-                                    className="w-full py-4 rounded-xl bg-gradient-to-r from-primary to-secondary text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-primary/30 transition-all"
-                                >
-                                    {isProcessing ? (
-                                        <span className="flex items-center justify-center gap-2">
-                                            <svg
-                                                className="w-5 h-5 animate-spin"
-                                                fill="none"
-                                                viewBox="0 0 24 24"
-                                            >
-                                                <circle
-                                                    className="opacity-25"
-                                                    cx="12"
-                                                    cy="12"
-                                                    r="10"
-                                                    stroke="currentColor"
-                                                    strokeWidth="4"
-                                                />
-                                                <path
-                                                    className="opacity-75"
-                                                    fill="currentColor"
-                                                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                                                />
-                                            </svg>
-                                            Đang xử lý...
-                                        </span>
-                                    ) : (
-                                        `Thêm Watermark (${images.length} ảnh)`
-                                    )}
-                                </button>
-
-                                {images.some((img) => img.processedUrl) && (
-                                    <button
-                                        onClick={downloadAllImages}
-                                        className="w-full py-4 rounded-xl glass text-foreground font-semibold hover:bg-white/10 transition-colors flex items-center justify-center gap-2"
-                                    >
-                                        <svg
-                                            className="w-5 h-5"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            viewBox="0 0 24 24"
-                                        >
-                                            <path
-                                                strokeLinecap="round"
-                                                strokeLinejoin="round"
-                                                strokeWidth={2}
-                                                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-                                            />
-                                        </svg>
-                                        Tải về tất cả
-                                    </button>
-                                )}
-
-                                {images.length > 0 && (
-                                    <button
-                                        onClick={clearAll}
-                                        className="w-full py-3 rounded-xl text-red-400 font-medium hover:bg-red-500/10 transition-colors"
-                                    >
-                                        Xóa tất cả
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-
-                        {/* Right Panel - Images */}
-                        <div className="lg:col-span-2">
-                            {/* Upload Area */}
-                            <div
-                                onClick={() => fileInputRef.current?.click()}
-                                onDrop={handleDrop}
-                                onDragOver={handleDragOver}
-                                className="border-2 border-dashed border-white/20 rounded-2xl p-12 text-center cursor-pointer hover:border-primary/50 hover:bg-white/5 transition-all mb-8"
-                            >
-                                <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    accept="image/*"
-                                    multiple
-                                    onChange={handleFileSelect}
-                                    className="hidden"
-                                />
-                                <div className="w-16 h-16 rounded-full bg-gradient-to-br from-primary/20 to-secondary/20 flex items-center justify-center mx-auto mb-4">
-                                    <svg
-                                        className="w-8 h-8 text-primary"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
-                                        />
-                                    </svg>
-                                </div>
-                                <p className="text-lg font-medium mb-2">
-                                    Kéo thả ảnh vào đây hoặc click để chọn
-                                </p>
-                                <p className="text-foreground/50 text-sm">
-                                    Hỗ trợ: PNG, JPG, WEBP, GIF
-                                </p>
-                            </div>
-
-                            {/* Image Grid */}
-                            {images.length > 0 && (
-                                <div className="grid sm:grid-cols-2 gap-4">
-                                    {images.map((img) => (
-                                        <div
-                                            key={img.id}
-                                            className="relative group rounded-2xl overflow-hidden glass"
-                                        >
-                                            <div className="aspect-video relative">
-                                                <Image
-                                                    src={img.processedUrl || img.preview}
-                                                    alt="Uploaded image"
-                                                    fill
-                                                    className="object-cover"
-                                                />
-                                                {img.processedUrl && (
-                                                    <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-green-500/90 text-white text-xs font-medium">
-                                                        ✓ Đã thêm watermark
-                                                    </div>
-                                                )}
-                                            </div>
-                                            <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
-                                                {img.processedUrl && (
-                                                    <button
-                                                        onClick={() => downloadImage(img)}
-                                                        className="p-3 rounded-full bg-white/20 hover:bg-white/30 transition-colors"
-                                                        title="Tải về"
-                                                    >
-                                                        <svg
-                                                            className="w-5 h-5"
-                                                            fill="none"
-                                                            stroke="currentColor"
-                                                            viewBox="0 0 24 24"
-                                                        >
-                                                            <path
-                                                                strokeLinecap="round"
-                                                                strokeLinejoin="round"
-                                                                strokeWidth={2}
-                                                                d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-                                                            />
-                                                        </svg>
-                                                    </button>
-                                                )}
-                                                <button
-                                                    onClick={() => removeImage(img.id)}
-                                                    className="p-3 rounded-full bg-red-500/50 hover:bg-red-500/70 transition-colors"
-                                                    title="Xóa"
-                                                >
-                                                    <svg
-                                                        className="w-5 h-5"
-                                                        fill="none"
-                                                        stroke="currentColor"
-                                                        viewBox="0 0 24 24"
-                                                    >
-                                                        <path
-                                                            strokeLinecap="round"
-                                                            strokeLinejoin="round"
-                                                            strokeWidth={2}
-                                                            d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                                                        />
-                                                    </svg>
-                                                </button>
-                                            </div>
-                                            <div className="p-3 text-sm text-foreground/70 truncate">
-                                                {img.file.name}
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-
-                            {/* Empty State */}
-                            {images.length === 0 && (
-                                <div className="text-center py-16 text-foreground/40">
-                                    <svg
-                                        className="w-16 h-16 mx-auto mb-4 opacity-50"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                    >
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={1.5}
-                                            d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"
-                                        />
-                                    </svg>
-                                    <p>Chưa có ảnh nào được upload</p>
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            </main>
+          <div className="export-bar"><div><label htmlFor="export-jpeg-bg">Màu nền JPEG</label><input id="export-jpeg-bg" type="color" value={jpegBackground} onChange={(event) => setJpegBackground(event.target.value)} disabled={format !== "jpeg"} aria-label="Màu nền cho ảnh JPEG" /></div><div className="export-actions"><button type="button" className="button button-ink" disabled={!entries.length || processing} onClick={exportAll}>{processing ? "Đang xuất…" : `Xuất ảnh${entries.length ? ` · ${entries.length}` : ""}`}</button><button type="button" className="button button-outline" disabled={!acceptedCount || processing} onClick={downloadZip}>Tải ZIP{acceptedCount ? ` · ${acceptedCount}` : ""}</button></div></div>
+          {(progress || message) && <p className="workspace-message" role="status" aria-live="polite">{progress || message}</p>}
         </div>
-    );
+      </section>
+      <footer className="tool-footer"><Link href="/">← Senlyzer Watermark</Link><span>Ảnh xử lý trong trình duyệt · GIF động chưa hỗ trợ</span></footer>
+    </main>
+  );
 }

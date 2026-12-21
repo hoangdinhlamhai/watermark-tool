@@ -1,0 +1,151 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+  entitlement   Entitlement?
+  operations    UsageOperation[]
+  grants        PurchaseGrant[]
+  paymentOrders PaymentOrder[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model RateLimit {
+  id          String @id
+  key         String @unique
+  count       Int
+  lastRequest BigInt
+
+  @@map("rateLimit")
+}
+
+model Entitlement {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan           String   @default("free")
+  remainingUses  Int      @default(10)
+  unlimited      Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model UsageOperation {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  operationId String
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, operationId])
+  @@index([userId, createdAt])
+}
+
+model PurchaseGrant {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reference   String   @unique
+  tier        String
+  amountVnd   Int
+  grantedAt   DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model PaymentOrder {
+  id                 String    @id @default(cuid())
+  userId             String
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orderCode          String    @unique
+  tier               String
+  amountVnd          Int
+  status             String    @default("pending")
+  sepayTransactionId String?   @unique
+  createdAt          DateTime  @default(now())
+  paidAt             DateTime?
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model SePayWebhookEvent {
+  transactionId String   @id
+  orderCode     String?
+  gateway       String?
+  referenceCode String?
+  transferType  String
+  amountVnd     Int
+  outcome       String
+  receivedAt    DateTime @default(now())
+}
+
+model OtpThrottle {
+  key          String   @id
+  sentAt       DateTime @default(now())
+  windowStart  DateTime @default(now())
+  windowCount  Int      @default(1)
+}
