@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowLeft, Plus } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -356,7 +357,7 @@ export default function WatermarkPage() {
           <div className="panel-title upload-title"><span className="panel-number">02</span><div><h2>Ảnh của bạn</h2><p>{entries.length ? `${entries.length} ảnh trong danh sách` : "Thêm ảnh để bắt đầu"}</p></div></div>
           <div className={dragging ? "drop-zone is-dragging" : "drop-zone"} role="button" tabIndex={0} onClick={() => fileInputRef.current?.click()} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); fileInputRef.current?.click(); } }} onDragEnter={(event) => { event.preventDefault(); setDragging(true); }} onDragOver={(event) => event.preventDefault()} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files); }}>
             <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.gif" multiple className="visually-hidden" onChange={(event) => { if (event.target.files) addFiles(event.target.files); event.target.value = ""; }} />
-            <span className="upload-symbol" aria-hidden="true">＋</span><span><strong>Kéo ảnh vào đây</strong><br />hoặc chọn từ thiết bị</span><small>PNG, JPEG, WebP · 20 MB/ảnh · tổng 200 MB</small>
+            <span className="upload-symbol" aria-hidden="true"><Plus aria-hidden="true" size={22} /></span><span><strong>Kéo ảnh vào đây</strong><br />hoặc chọn từ thiết bị</span><small>PNG, JPEG, WebP · 20 MB/ảnh · tổng 200 MB</small>
           </div>
 
           {entries.length > 0 ? <div className="preview-layout">
@@ -373,7 +374,7 @@ export default function WatermarkPage() {
           {(progress || message) && <p className="workspace-message" role="status" aria-live="polite">{progress || message}</p>}
         </div>
       </section>
-      <footer className="tool-footer"><Link href="/">← Senlyzer Watermark</Link><span>Ảnh xử lý trong trình duyệt · GIF động chưa hỗ trợ</span></footer>
+      <footer className="tool-footer"><Link href="/"><ArrowLeft aria-hidden="true" size={16} /> Senlyzer Watermark</Link><span>Ảnh xử lý trong trình duyệt · GIF động chưa hỗ trợ</span></footer>
     </main>
   );
 }
